@@ -1,3 +1,45 @@
+> [!WARNING]
+> **Korean experimental fork — not ready for the default HACS store**
+>
+> This is an unmerged experimental fork of
+> [tastelessjolt/kia_uvo](https://github.com/tastelessjolt/kia_uvo) branch
+> `test/korea-live-haos` (PR [Hyundai-Kia-Connect/kia_uvo#1878](https://github.com/Hyundai-Kia-Connect/kia_uvo/pull/1878)).
+> Korean support relies on the unofficial MyHyundai/Pleos browser login flow and an
+> unmerged `hyundai_kia_connect_api` fork pinned in
+> `custom_components/kia_uvo/manifest.json`. It is not affiliated with or supported
+> by Hyundai, Kia, or the upstream maintainers, and may break if the app login flow
+> or OAuth client changes.
+>
+> Never commit or publish captured callback URLs, tokens, the vehicle-control PIN,
+> or account/vehicle data. Review the code and back up Home Assistant before use.
+>
+> Changes on top of `test/korea-live-haos`:
+> - Pinned `hyundai_kia_connect_api` to the PR head commit `e124863` (includes
+>   session-renewal and Korea capability-handling fixes) and vendored a snapshot
+>   under `third_party/` for offline testing/review only. Home Assistant installs
+>   the dependency from the tarball URL in `manifest.json`, not from `third_party/`.
+> - Migrated climate entity properties to HA native temperature properties
+>   (`native_temperature_unit`, `native_current_temperature`,
+>   `native_target_temperature`) for HA 2026.12+; no deprecation warnings observed.
+> - Fixed a UTF-8 test read on Windows (cp949 default encoding).
+> - Added a climate native-property regression test, brand assets required by HACS,
+>   and local ignore rules.
+>
+> **Install with HACS (custom repository):**
+> 1. Back up Home Assistant and remove any existing official `kia_uvo` install.
+> 2. In HACS, open the menu (⋮) → **Custom repositories**.
+> 3. Add `https://github.com/SdrgonLee/hyundai-kia-connect-kr` with category
+>    **Integration**.
+> 4. Install **Kia Uvo / Hyundai Bluelink** from HACS and restart Home Assistant.
+>
+> This repository has no GitHub releases yet, so HACS tracks its default branch.
+> Home Assistant must be able to download the pinned library tarball from GitHub
+> during startup. Do not install alongside the official `kia_uvo` integration
+> (same domain).
+>
+> **Manual install:** back up HA, then copy `custom_components/kia_uvo` into your HA
+> `config/custom_components/` directory and restart Home Assistant.
+
 <img src="https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.kia_uvo.total">
 
 ## Code Maintainers Wanted

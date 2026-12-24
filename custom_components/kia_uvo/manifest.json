@@ -1,15 +1,15 @@
 {
   "domain": "kia_uvo",
   "name": "Kia Uvo / Hyundai Bluelink",
-  "codeowners": ["@fuatakgun"],
+  "codeowners": ["@SdrgonLee"],
   "config_flow": true,
-  "documentation": "https://github.com/Hyundai-Kia-Connect/kia_uvo",
+  "documentation": "https://github.com/SdrgonLee/hyundai-kia-connect-kr",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/Hyundai-Kia-Connect/kia_uvo/issues",
+  "issue_tracker": "https://github.com/SdrgonLee/hyundai-kia-connect-kr/issues",
   "loggers": ["kia_uvo", "hyundai_kia_connect_api"],
   "requirements": [
-    "hyundai_kia_connect_api @ https://github.com/tastelessjolt/hyundai_kia_connect_api/archive/876ae79237a41d0e6f98d8de9f99ee3686dbc309.tar.gz"
+    "hyundai_kia_connect_api @ https://github.com/tastelessjolt/hyundai_kia_connect_api/archive/e124863c396a934947c3e6944066dd54ecbcf03b.tar.gz"
   ],
-  "version": "3.12.0-korea-test.13"
+  "version": "3.12.0-korea.1"
 }

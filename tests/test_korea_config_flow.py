@@ -88,9 +88,9 @@ async def test_korea_hyundai_routes_to_browser_login() -> None:
 def test_korea_login_instructions_select_pleos_account() -> None:
     """Tell users how to switch away from the legacy Hyundai login form."""
     strings_path = Path(__file__).parents[1] / "custom_components/kia_uvo/strings.json"
-    description = json.loads(strings_path.read_text())["config"]["step"][
-        "credentials_browser"
-    ]["description"]
+    description = json.loads(
+        strings_path.read_text(encoding="utf-8")
+    )["config"]["step"]["credentials_browser"]["description"]
 
     assert "Pleos account login" in description
 

@@ -2,3 +2,10 @@
 **/__pycache__
 **.DS_Store
 **@eaDir
+
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+*.egg-info/
+*.pyc
