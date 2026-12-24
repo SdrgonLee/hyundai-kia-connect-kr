@@ -1,3 +1,34 @@
+> [!WARNING]
+> **Private Korean experimental fork — not ready for distribution**
+>
+> This is a private, unmerged experimental fork of
+> [tastelessjolt/kia_uvo](https://github.com/tastelessjolt/kia_uvo) branch
+> `test/korea-live-haos` (PR [Hyundai-Kia-Connect/kia_uvo#1878](https://github.com/Hyundai-Kia-Connect/kia_uvo/pull/1878)).
+> Korean support relies on the unofficial MyHyundai/Pleos browser login flow and an
+> unmerged `hyundai_kia_connect_api` fork pinned in
+> `custom_components/kia_uvo/manifest.json`. It is not affiliated with or supported
+> by Hyundai or Kia, and may break if the app login flow or OAuth client changes.
+>
+> Never publish captured callback URLs, tokens, or the vehicle-control PIN.
+> Keep this repository private.
+>
+> Private fork changes on top of `test/korea-live-haos`:
+> - Pinned `hyundai_kia_connect_api` to the PR head commit `e124863` (includes
+>   session-renewal and Korea capability-handling fixes) and vendored a snapshot
+>   under `third_party/` for offline testing/review only. Home Assistant installs
+>   the dependency from the tarball URL in `manifest.json`, not from `third_party/`.
+> - Migrated climate entity properties to HA native temperature properties
+>   (`native_temperature_unit`, `native_current_temperature`,
+>   `native_target_temperature`) for HA 2026.12+; no deprecation warnings observed.
+> - Fixed a UTF-8 test read on Windows (cp949 default encoding).
+> - Added a climate native-property regression test and local ignore rules.
+>
+> **Install (manual, private fork):** back up HA, then copy
+> `custom_components/kia_uvo` into your HA `config/custom_components/` directory and
+> restart Home Assistant. Do not install alongside the official `kia_uvo` HACS
+> integration (same domain). Home Assistant must be able to download the pinned
+> library tarball from GitHub during startup.
+
 <img src="https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.kia_uvo.total">
 
 ## Code Maintainers Wanted
