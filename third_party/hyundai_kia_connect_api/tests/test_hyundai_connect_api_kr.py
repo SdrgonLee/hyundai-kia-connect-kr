@@ -1,6 +1,7 @@
 """Protocol-level tests for Hyundai Korea support."""
 
 import datetime as dt
+import json
 from dataclasses import asdict
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -9,6 +10,7 @@ import pytest
 import requests
 
 from hyundai_kia_connect_api import ClimateRequestOptions, HyundaiConnectApiKR
+from hyundai_kia_connect_api.cci_fingerprint import compute_x_fingerprint
 from hyundai_kia_connect_api.const import ENGINE_TYPES, VEHICLE_LOCK_ACTION
 from hyundai_kia_connect_api.exceptions import (
     APIError,
@@ -227,23 +229,99 @@ def test_korean_refresh_matches_myhyundai_request_shape():
     )
 
     with patch(
-        "hyundai_kia_connect_api.GspaApiEU.requests.post", return_value=response
+        "hyundai_kia_connect_api.HyundaiConnectApiKR.requests.post",
+        return_value=response,
     ) as request:
         api._refresh_cci_token(token)
 
-    assert request.call_args.kwargs["json"] == {
+    assert request.call_args.args[0].endswith("/auth/v2/token-refresh")
+    payload = request.call_args.kwargs["data"]
+    assert json.loads(payload) == {
         "accessToken": "cci-token",
         "refreshToken": "cci-refresh-token",
         "exchangeableAccessToken": "exchangeable-token",
         "exchangeableRefreshToken": "exchangeable-refresh-token",
         "nonCcsToken": "non-ccs-token",
         "nonCcsRefreshToken": "non-ccs-refresh-token",
+        "idToken": "id-token-not-sent-during-refresh",
     }
     headers = request.call_args.kwargs["headers"]
-    assert "authorization" not in headers
-    assert "exchangeable-token" not in headers
-    assert "Authentication" not in headers
-    assert headers["non-ccs-token"] == "non-ccs-token"
+    assert headers["X-Fingerprint"] == compute_x_fingerprint(headers, 2, payload)
+    assert headers["Content-Type"] == "application/json"
+
+
+def test_korean_auth_code_exchange_uses_fingerprint_headers():
+    api = _api()
+    response = _response(
+        {
+            "accessToken": "new-cci-token",
+            "refreshToken": "new-refresh-token",
+            "nonCcsToken": "new-non-ccs-token",
+        }
+    )
+
+    with patch(
+        "hyundai_kia_connect_api.HyundaiConnectApiKR.requests.post",
+        return_value=response,
+    ) as request:
+        payload = api._exchange_auth_code_for_cci_tokens("device-id", "browser-code")
+
+    assert payload["accessToken"] == "new-cci-token"
+    assert request.call_args.args[0] == (
+        "https://cci-api-kr.hyundai.com/auth/v1/token"
+    )
+    assert request.call_args.kwargs["params"] == {"code": "browser-code"}
+    headers = request.call_args.kwargs["headers"]
+    assert headers["X-Fingerprint"] == compute_x_fingerprint(headers, 2, "")
+
+
+def test_korean_auth_code_exchange_falls_back_on_gate_rejection():
+    api = _api()
+    rejected = _response({"code": 9035}, status_code=400)
+    rejected.text = '{"code":9035}'
+    accepted = _response({"accessToken": "new-cci-token"})
+
+    with patch(
+        "hyundai_kia_connect_api.HyundaiConnectApiKR.requests.post",
+        side_effect=[rejected, accepted],
+    ) as request:
+        payload = api._exchange_auth_code_for_cci_tokens("device-id", "browser-code")
+
+    assert payload["accessToken"] == "new-cci-token"
+    assert request.call_args_list[0].args[0] == (
+        "https://cci-api-kr.hyundai.com/auth/v1/token"
+    )
+    assert request.call_args_list[1].args[0] == (
+        "https://cci-api-kr.hyundai.com/domain/api/v1/auth/token"
+    )
+    assert "X-Fingerprint" not in request.call_args_list[1].kwargs["headers"]
+
+
+def test_korean_ccs_token_exchange_uses_fingerprint_headers():
+    api = _api()
+    response = _response({"accessToken": "ccs-token", "expiresTime": 3600})
+
+    with patch(
+        "hyundai_kia_connect_api.HyundaiConnectApiKR.requests.post",
+        return_value=response,
+    ) as request:
+        ccs_token, _valid_until = api._exchange_ccs_token(
+            "device-id",
+            "cci-token",
+            "non-ccs-token",
+            "exchangeable-token",
+        )
+
+    assert ccs_token == "ccs-token"
+    assert request.call_args.args[0] == (
+        "https://cci-api-kr.hyundai.com/auth/v1/token-exchange"
+    )
+    assert request.call_args.kwargs["params"] == {"serviceType": "CCS"}
+    headers = request.call_args.kwargs["headers"]
+    assert headers["authorization"] == "Bearer cci-token"
+    assert headers["Authentication"] == "non-ccs-token"
+    assert headers["exchangeable-token"] == "exchangeable-token"
+    assert headers["X-Fingerprint"] == compute_x_fingerprint(headers, 2, "")
 
 
 def test_korean_refresh_never_falls_back_to_missing_password():
@@ -894,8 +972,13 @@ def test_unlock_exchanges_pin_for_control_token():
         result = api.lock_action(token, vehicle, VEHICLE_LOCK_ACTION.UNLOCK)
 
     assert result == "unlock-request"
-    assert request.call_args_list[0].args[0].endswith("/domain/api/v1/auth/pin")
-    assert request.call_args_list[0].kwargs["json"] == {"pin": "1234"}
+    pin_call = request.call_args_list[0]
+    assert pin_call.args[0].endswith("/auth/v1/pin")
+    assert json.loads(pin_call.kwargs["data"]) == {"pin": "1234"}
+    pin_headers = pin_call.kwargs["headers"]
+    assert pin_headers["X-Fingerprint"] == compute_x_fingerprint(
+        pin_headers, 2, pin_call.kwargs["data"]
+    )
     assert (
         request.call_args_list[1]
         .args[0]

@@ -3,7 +3,9 @@
 # pylint:disable=missing-class-docstring,missing-function-docstring,invalid-name,logging-fstring-interpolation,broad-except
 
 import datetime as dt
+import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, ClassVar
@@ -12,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from .ApiImpl import ClimateRequestOptions
+from .cci_fingerprint import compute_x_fingerprint, is_gate_rejection
 from .const import DOMAIN, ENGINE_TYPES, VEHICLE_LOCK_ACTION
 from .exceptions import (
     APIError,
@@ -139,6 +142,245 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
         self._register_device(token)
         self._fetch_user_id(token)
         return token
+
+    def _fp_headers(
+        self,
+        device_id: str,
+        body: str = "",
+        content_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Build Korea app headers with the X-Fingerprint auth signature."""
+        headers = self._get_cci_headers(device_id, content_type=content_type)
+        headers["X-Timestamp"] = str(int(dt.datetime.now(dt.UTC).timestamp() * 1000))
+        headers["X-Fingerprint"] = compute_x_fingerprint(headers, self.brand, body)
+        return headers
+
+    def _exchange_auth_code_for_cci_tokens(
+        self, device_id: str, auth_code: str
+    ) -> dict[str, Any]:
+        """Exchange the browser code through the fingerprint-gated endpoint."""
+        headers = self._fp_headers(device_id)
+        try:
+            resp = requests.post(
+                f"{self.CCI_API_URL}/auth/v1/token",
+                params={"code": auth_code},
+                headers=headers,
+                timeout=(5, 30),
+            )
+            if resp.status_code != 200 and is_gate_rejection(
+                resp.status_code, resp.text
+            ):
+                _LOGGER.warning(
+                    "%s - CCI auth exchange rejected by fingerprint gate "
+                    "(HTTP %s); retrying legacy endpoint",
+                    DOMAIN,
+                    resp.status_code,
+                )
+                resp = requests.post(
+                    f"{self.CCI_DOMAIN_API_URL}v1/auth/token",
+                    params={"code": auth_code},
+                    headers=self._get_cci_headers(device_id),
+                    timeout=(5, 30),
+                )
+        except requests.RequestException as exc:
+            raise ServiceTemporaryUnavailable(
+                "CCI token exchange temporarily unavailable: network request failed"
+            ) from exc
+        if resp.status_code >= 500:
+            raise ServiceTemporaryUnavailable(
+                f"CCI token exchange temporarily unavailable: HTTP {resp.status_code}"
+            )
+        if resp.status_code != 200:
+            raise AuthenticationError(
+                f"CCI token exchange failed: HTTP {resp.status_code} — "
+                f"{resp.text[:200]}. This may indicate an API change."
+            )
+        payload: dict[str, Any] = resp.json()
+        return payload
+
+    def _exchange_ccs_token(
+        self,
+        device_id: str,
+        cci_access_token: str,
+        non_ccs_token: str,
+        exchangeable_token: str,
+    ) -> tuple[str, dt.datetime]:
+        """Exchange CCI tokens for a CCS token via the fingerprint gate."""
+        headers = self._fp_headers(device_id)
+        headers["authorization"] = (
+            "Bearer " + (cci_access_token or "").removeprefix("Bearer ").strip()
+        )
+        headers["Authentication"] = non_ccs_token or ""
+        if exchangeable_token:
+            headers["exchangeable-token"] = exchangeable_token
+            headers["non-ccs-token"] = non_ccs_token or ""
+        try:
+            resp = requests.post(
+                f"{self.CCI_API_URL}/auth/v1/token-exchange",
+                params={"serviceType": "CCS"},
+                headers=headers,
+                timeout=(5, 30),
+            )
+            if resp.status_code != 200 and is_gate_rejection(
+                resp.status_code, resp.text
+            ):
+                _LOGGER.warning(
+                    "%s - CCS token exchange rejected by fingerprint gate "
+                    "(HTTP %s); retrying legacy endpoint",
+                    DOMAIN,
+                    resp.status_code,
+                )
+                legacy_headers = self._get_cci_headers(
+                    device_id,
+                    cci_access_token=cci_access_token,
+                    non_ccs_token=non_ccs_token,
+                    exchangeable_token=exchangeable_token,
+                )
+                resp = requests.post(
+                    f"{self.CCI_DOMAIN_API_URL}v1/auth/token-exchange",
+                    params={"serviceType": "CCS"},
+                    headers=legacy_headers,
+                    timeout=(5, 30),
+                )
+        except requests.RequestException as exc:
+            raise ServiceTemporaryUnavailable(
+                "CCS token exchange temporarily unavailable: network request failed"
+            ) from exc
+        if resp.status_code >= 500:
+            raise ServiceTemporaryUnavailable(
+                f"CCS token exchange temporarily unavailable: HTTP {resp.status_code}"
+            )
+        if resp.status_code != 200:
+            raise AuthenticationError(
+                f"CCS token exchange failed: HTTP {resp.status_code} — "
+                f"{resp.text[:200]}. This may indicate an API change."
+            )
+        data = resp.json()
+        ccs_token = data.get("accessToken") or data.get("ccsAccessToken") or ""
+        if not ccs_token:
+            raise AuthenticationError(
+                f"CCS token exchange returned no accessToken: {resp.text[:200]}"
+            )
+        expires_in = data.get("expiresTime")
+        if expires_in:
+            ccs_valid_until = dt.datetime.now(dt.UTC) + dt.timedelta(
+                seconds=int(expires_in)
+            )
+        else:
+            ccs_valid_until = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=3600)
+        return ccs_token, ccs_valid_until
+
+    def _refresh_cci_token(self, token: Token) -> Token:
+        """Refresh CCI tokens via the fingerprint-gated endpoint."""
+        device_id = token.device_id or ""
+        body = {
+            "accessToken": (token.cci_access_token or "").removeprefix("Bearer "),
+            "refreshToken": token.refresh_token or "",
+            "exchangeableAccessToken": token.exchangeable_token or "",
+            "exchangeableRefreshToken": token.exchangeable_refresh_token or "",
+            "nonCcsToken": token.non_ccs_token or "",
+            "nonCcsRefreshToken": token.non_ccs_refresh_token or "",
+            "idToken": token.id_token or "",
+        }
+        payload = json.dumps(body)
+        headers = self._fp_headers(
+            device_id, body=payload, content_type="application/json"
+        )
+        legacy_body = {
+            key: value for key, value in body.items() if key != "idToken"
+        }
+        if self.CCI_REFRESH_SEND_ID_TOKEN:
+            legacy_body["idToken"] = body["idToken"]
+        try:
+            resp = requests.post(
+                f"{self.CCI_API_URL}/auth/v2/token-refresh",
+                data=payload,
+                headers=headers,
+                timeout=(5, 30),
+            )
+            if resp.status_code != 200 and is_gate_rejection(
+                resp.status_code, resp.text
+            ):
+                _LOGGER.warning(
+                    "%s - CCI token refresh rejected by fingerprint gate "
+                    "(HTTP %s); retrying legacy endpoint",
+                    DOMAIN,
+                    resp.status_code,
+                )
+                if self.CCI_REFRESH_SEND_AUTH_HEADERS:
+                    legacy_headers = self._get_cci_headers(
+                        device_id,
+                        cci_access_token=token.cci_access_token,
+                        non_ccs_token=token.non_ccs_token,
+                        exchangeable_token=token.exchangeable_token,
+                        content_type="application/json",
+                    )
+                else:
+                    legacy_headers = self._get_cci_headers(
+                        device_id, content_type="application/json"
+                    )
+                    legacy_headers["non-ccs-token"] = token.non_ccs_token or ""
+                resp = requests.post(
+                    f"{self.CCI_DOMAIN_API_URL}v2/auth/token-refresh",
+                    headers=legacy_headers,
+                    json=legacy_body,
+                    timeout=(5, 30),
+                )
+        except requests.RequestException as exc:
+            raise ServiceTemporaryUnavailable(
+                "CCI token refresh temporarily unavailable: network request failed"
+            ) from exc
+        if resp.status_code in (401, 403):
+            raise AuthenticationError(
+                f"CCI token refresh failed: HTTP {resp.status_code} — {resp.text[:200]}"
+            )
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise ServiceTemporaryUnavailable(
+                f"CCI token refresh temporarily unavailable: HTTP {resp.status_code}"
+            )
+        if resp.status_code != 200:
+            raise APIError(f"CCI token refresh failed: HTTP {resp.status_code}")
+        data = resp.json()
+        cci_access_token = data.get("accessToken", token.cci_access_token or "")
+        cci_refresh_token = data.get("refreshToken", token.refresh_token or "")
+        non_ccs_token = data.get("nonCcsToken", token.non_ccs_token or "")
+        exchangeable_token = data.get(
+            "exchangeableAccessToken", token.exchangeable_token or ""
+        )
+        exchangeable_refresh_token = data.get(
+            "exchangeableRefreshToken", token.exchangeable_refresh_token or ""
+        )
+        non_ccs_refresh_token = data.get(
+            "nonCcsRefreshToken", token.non_ccs_refresh_token or ""
+        )
+        id_token = data.get("idToken", token.id_token or "")
+        set_cookie = resp.headers.get("set-cookie", "")
+        if "t=" in set_cookie:
+            match = re.search(r"(?:^|;\s*)t=([^;]+)", set_cookie)
+            if match and match.group(1):
+                exchangeable_token = match.group(1)
+        ccs_token, ccs_valid_until = self._exchange_ccs_token(
+            device_id, cci_access_token, non_ccs_token, exchangeable_token
+        )
+        return self._token_from_login_result(
+            {
+                "access_token": "Bearer " + ccs_token,
+                "refresh_token": cci_refresh_token,
+                "valid_until": ccs_valid_until,
+                "cci_access_token": cci_access_token,
+                "exchangeable_token": exchangeable_token,
+                "exchangeable_refresh_token": exchangeable_refresh_token,
+                "non_ccs_token": non_ccs_token,
+                "non_ccs_refresh_token": non_ccs_refresh_token,
+                "id_token": id_token,
+            },
+            device_id,
+            username=token.username,
+            password=token.password,
+            pin=token.pin,
+            user_id=token.user_id,
+            cc_id=token.cc_id,
+        )
 
     def refresh_access_token(self, token: Token) -> Token:
         """Renew a Pleos session without falling back to password login."""
@@ -518,22 +760,70 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
         if not token.pin:
             raise PINMissingError("A PIN is required to unlock a Hyundai Korea vehicle")
 
-        headers = self._get_cci_headers(
+        pin_body = json.dumps({"pin": token.pin})
+        headers = self._fp_headers(
             token.device_id or "",
-            cci_access_token=token.cci_access_token,
-            non_ccs_token=token.non_ccs_token,
-            exchangeable_token=token.exchangeable_token,
+            body=pin_body,
             content_type="application/json",
         )
-        response, data = self._post_json(
-            self.CCI_DOMAIN_API_URL + "v1/auth/pin",
-            headers,
-            {"pin": token.pin},
-            timeout=(5, 30),
-            context="Hyundai Korea PIN authorization",
-            authentication_error="Hyundai Korea PIN authorization failed",
+        headers["authorization"] = (
+            "Bearer " + (token.cci_access_token or "").removeprefix("Bearer ").strip()
         )
-        self._raise_for_http_status(response, "Hyundai Korea PIN authorization")
+        headers["Authentication"] = token.non_ccs_token or ""
+        if token.exchangeable_token:
+            headers["exchangeable-token"] = token.exchangeable_token
+            headers["non-ccs-token"] = token.non_ccs_token or ""
+        try:
+            response = requests.post(
+                f"{self.CCI_API_URL}/auth/v1/pin",
+                data=pin_body,
+                headers=headers,
+                timeout=(5, 30),
+            )
+            if response.status_code != 200 and is_gate_rejection(
+                response.status_code, response.text
+            ):
+                _LOGGER.warning(
+                    "%s - PIN authorization rejected by fingerprint gate "
+                    "(HTTP %s); retrying legacy endpoint",
+                    DOMAIN,
+                    response.status_code,
+                )
+                response = requests.post(
+                    f"{self.CCI_DOMAIN_API_URL}v1/auth/pin",
+                    json={"pin": token.pin},
+                    headers=self._get_cci_headers(
+                        token.device_id or "",
+                        cci_access_token=token.cci_access_token,
+                        non_ccs_token=token.non_ccs_token,
+                        exchangeable_token=token.exchangeable_token,
+                        content_type="application/json",
+                    ),
+                    timeout=(5, 30),
+                )
+        except requests.RequestException as exc:
+            raise ServiceTemporaryUnavailable(
+                "Hyundai Korea PIN authorization temporarily unavailable: "
+                "network request failed"
+            ) from exc
+        if response.status_code == 401:
+            raise AuthenticationError("Hyundai Korea PIN authorization failed")
+        if response.status_code >= 500:
+            raise ServiceTemporaryUnavailable(
+                "Hyundai Korea PIN authorization temporarily unavailable: "
+                f"HTTP {response.status_code}"
+            )
+        if response.status_code >= 400:
+            raise APIError(
+                "Hyundai Korea PIN authorization failed: "
+                f"HTTP {response.status_code}"
+            )
+        try:
+            data: dict[str, Any] = response.json()
+        except ValueError as exc:
+            raise APIError(
+                "Hyundai Korea PIN authorization returned a non-JSON body"
+            ) from exc
         control_info = data.get("controlTokenInfo", {})
         control_token = control_info.get("controlToken")
         if not control_token:

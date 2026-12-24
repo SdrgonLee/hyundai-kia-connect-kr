@@ -14,6 +14,17 @@ Chat on discord:: |Discord|
    :target: https://discord.gg/HwnG8sY
    :alt: Discord
 
+Korean experimental fork note
+=============================
+
+This fork starts from ``tastelessjolt/hyundai_kia_connect_api`` PR #1309
+(``e124863``) and adds X-Fingerprint signing for the Korean MyHyundai auth
+endpoints. The signing scheme and constants are taken unchanged from the
+public upstream ``Hyundai-Kia-Connect/hyundai_kia_connect_api`` master
+``cci_fingerprint.py``; calls without a fingerprint are rejected by the
+Korean CCI auth endpoints with HTTP 400 code 9035. No app binary extraction
+was performed for this fork.
+
 API Usage
 =========
 

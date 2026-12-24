@@ -14,16 +14,20 @@
 > or account/vehicle data. Review the code and back up Home Assistant before use.
 >
 > Changes on top of `test/korea-live-haos`:
-> - Pinned `hyundai_kia_connect_api` to the PR head commit `e124863` (includes
->   session-renewal and Korea capability-handling fixes) and vendored a snapshot
+> - Added X-Fingerprint signing for the Korean CCI auth endpoints (token exchange,
+>   CCS token exchange, token refresh, PIN authorization) using the public
+>   upstream `cci_fingerprint.py` scheme. The endpoint started rejecting unsigned
+>   requests with HTTP 400 code 9035; the dependency is pinned to the fixed
+>   `SdrgonLee/hyundai_kia_connect_api` fork commit `2291ab0` (based on PR #1309
+>   commit `e124863`, package version `4.31.0.post1`). A vendored snapshot is kept
 >   under `third_party/` for offline testing/review only. Home Assistant installs
 >   the dependency from the tarball URL in `manifest.json`, not from `third_party/`.
 > - Migrated climate entity properties to HA native temperature properties
 >   (`native_temperature_unit`, `native_current_temperature`,
 >   `native_target_temperature`) for HA 2026.12+; no deprecation warnings observed.
 > - Fixed a UTF-8 test read on Windows (cp949 default encoding).
-> - Added a climate native-property regression test, brand assets required by HACS,
->   and local ignore rules.
+> - Added climate native-property, auth-signature, and fallback regression tests,
+>   HACS brand assets, and local ignore rules.
 >
 > **Install with HACS (custom repository):**
 > 1. Back up Home Assistant and remove any existing official `kia_uvo` install.
