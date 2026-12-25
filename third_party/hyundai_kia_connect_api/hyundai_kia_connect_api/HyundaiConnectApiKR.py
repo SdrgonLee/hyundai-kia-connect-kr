@@ -905,7 +905,9 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
     ) -> None:
         """Require GEN2 control and, when needed, remote-start eligibility."""
         if vehicle.remote_control_generation is None or (
-            require_start and vehicle.supports_remote_start is None
+            require_start
+            and vehicle.supports_remote_start is None
+            and not vehicle.window_status_capabilities_loaded
         ):
             self.get_vehicle_capabilities(token, vehicle)
         if vehicle.remote_control_generation != "GEN2":
@@ -913,9 +915,32 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
             raise APIError(
                 f"Hyundai Korea GEN2 remote control is unavailable (appMode={mode})"
             )
-        if require_start and vehicle.supports_remote_start is not True:
+        if not require_start:
+            return
+        if vehicle.supports_remote_start is False:
             raise APIError(
                 "This vehicle is not eligible for remote engine/climate start"
+            )
+        if vehicle.supports_remote_start is None:
+            # Some newer Korean vehicles omit startYn from infolist_v2.do even
+            # when the official app allows remote start. Require successful
+            # GEN2 capability discovery plus remote HVAC metadata instead of
+            # failing on the missing flag alone.
+            has_remote_hvac_metadata = (
+                vehicle.hvac_temperature_type is not None
+                and vehicle.remote_control_waiting_time is not None
+            )
+            if not (
+                vehicle.window_status_capabilities_loaded
+                and has_remote_hvac_metadata
+            ):
+                raise APIError(
+                    "This vehicle is not eligible for remote engine/climate start"
+                )
+            _LOGGER.warning(
+                "%s - Korea capability metadata omitted startYn; allowing "
+                "GEN2 remote start based on HVAC capability metadata",
+                DOMAIN,
             )
 
     def _validate_climate_options(

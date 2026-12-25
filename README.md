@@ -18,10 +18,13 @@
 >   CCS token exchange, token refresh, PIN authorization) using the public
 >   upstream `cci_fingerprint.py` scheme. The endpoint started rejecting unsigned
 >   requests with HTTP 400 code 9035; the dependency is pinned to the fixed
->   `SdrgonLee/hyundai_kia_connect_api` fork commit `2291ab0` (based on PR #1309
->   commit `e124863`, package version `4.31.0.post1`). A vendored snapshot is kept
+>   `SdrgonLee/hyundai_kia_connect_api` fork commit `45fa3f4` (based on PR #1309
+>   commit `e124863`, package version `4.31.0.post2`). A vendored snapshot is kept
 >   under `third_party/` for offline testing/review only. Home Assistant installs
 >   the dependency from the tarball URL in `manifest.json`, not from `third_party/`.
+> - Tolerate `infolist_v2.do` responses that omit `startYn` on newer Korean
+>   vehicles when capability discovery succeeded and GEN2 + remote HVAC metadata
+>   are present; an explicit `startYn=N` still blocks remote start.
 > - Migrated climate entity properties to HA native temperature properties
 >   (`native_temperature_unit`, `native_current_temperature`,
 >   `native_target_temperature`) for HA 2026.12+; no deprecation warnings observed.

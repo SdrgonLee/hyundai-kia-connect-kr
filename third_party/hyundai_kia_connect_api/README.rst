@@ -25,6 +25,12 @@ public upstream ``Hyundai-Kia-Connect/hyundai_kia_connect_api`` master
 Korean CCI auth endpoints with HTTP 400 code 9035. No app binary extraction
 was performed for this fork.
 
+The Korea capability parser accepts an omitted ``startYn`` field only when
+capability discovery succeeded and GEN2 + HVAC metadata are present; some
+newer Korean vehicles omit ``startYn`` from ``infolist_v2.do`` even though
+the official app allows remote start. An explicit ``startYn = N`` still
+blocks remote start.
+
 API Usage
 =========
 

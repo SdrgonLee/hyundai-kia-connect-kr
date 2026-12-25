@@ -1245,6 +1245,67 @@ def test_remote_start_rejects_ineligible_vehicle_before_control_request():
     api._remote_control_post.assert_not_called()
 
 
+def test_remote_start_allows_missing_start_yn_with_gen2_hvac_metadata():
+    api = _api()
+    vehicle = _vehicle()
+    vehicle.remote_control_generation = "GEN2"
+    vehicle.supports_remote_start = None
+    vehicle.window_status_capabilities_loaded = True
+    vehicle.hvac_temperature_type = 1
+    vehicle.remote_control_waiting_time = 168
+    api.get_vehicle_capabilities = MagicMock()
+    api._remote_control_post = MagicMock(return_value="request-id")
+
+    result = api.start_climate(
+        _token(), vehicle, ClimateRequestOptions(set_temp=23.5, climate=True)
+    )
+
+    assert result == "request-id"
+    api.get_vehicle_capabilities.assert_not_called()
+    api._remote_control_post.assert_called_once()
+
+
+def test_remote_start_fetches_capabilities_once_when_start_yn_is_missing():
+    api = _api()
+    vehicle = _vehicle()
+    api.get_vehicle_capabilities = MagicMock()
+
+    def _load_capabilities(_token, value):
+        value.remote_control_generation = "GEN2"
+        value.supports_remote_start = None
+        value.window_status_capabilities_loaded = True
+        value.hvac_temperature_type = 1
+        value.remote_control_waiting_time = 168
+        return {}
+
+    api.get_vehicle_capabilities.side_effect = _load_capabilities
+    api._remote_control_post = MagicMock(return_value="request-id")
+
+    result = api.start_climate(
+        _token(), vehicle, ClimateRequestOptions(set_temp=23.5, climate=True)
+    )
+
+    assert result == "request-id"
+    api.get_vehicle_capabilities.assert_called_once()
+    api._remote_control_post.assert_called_once()
+
+
+def test_remote_start_rejects_missing_start_yn_without_hvac_metadata():
+    api = _api()
+    vehicle = _vehicle()
+    vehicle.remote_control_generation = "GEN2"
+    vehicle.supports_remote_start = None
+    vehicle.window_status_capabilities_loaded = True
+    vehicle.hvac_temperature_type = None
+    vehicle.remote_control_waiting_time = None
+    api._remote_control_post = MagicMock()
+
+    with pytest.raises(APIError, match="not eligible"):
+        api.start_climate(_token(), vehicle, ClimateRequestOptions())
+
+    api._remote_control_post.assert_not_called()
+
+
 def test_remote_start_rejects_unsupported_passenger_ventilation():
     api = _api()
     vehicle = _vehicle()
