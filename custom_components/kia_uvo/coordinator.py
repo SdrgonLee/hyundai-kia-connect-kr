@@ -81,6 +81,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         """Initialize."""
         self.platforms: set[str] = set()
         self._action_lock = asyncio.Lock()
+        self.last_api_error: dict[str, Any] | None = None
 
         pin = config_entry.data.get(CONF_PIN)
         token_data = config_entry.data.get(CONF_TOKEN)
@@ -143,6 +144,37 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
             self.no_force_refresh_hour_finish,
         )
 
+    def _record_api_error(self, context: str, err: Exception) -> None:
+        """Store a redacted error/response excerpt for diagnostics."""
+        message = " ".join(str(err).split())
+        token = getattr(self.vehicle_manager, "token", None)
+        if token is not None:
+            for attr in (
+                "access_token",
+                "refresh_token",
+                "cci_access_token",
+                "exchangeable_token",
+                "exchangeable_refresh_token",
+                "non_ccs_token",
+                "non_ccs_refresh_token",
+                "id_token",
+                "pin",
+                "cc_id",
+                "user_id",
+            ):
+                raw = getattr(token, attr, None)
+                if not raw:
+                    continue
+                value = str(raw).removeprefix("Bearer ").strip()
+                if len(value) >= 4:
+                    message = message.replace(value, "<redacted>")
+        self.last_api_error = {
+            "time": dt_util.utcnow().isoformat(),
+            "context": context,
+            "error_type": type(err).__name__,
+            "message": message[:2500],
+        }
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Update data via library. Called by update_coordinator periodically.
 
@@ -158,6 +190,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         try:
             await self.async_check_and_refresh_token()
         except AuthenticationError as AuthError:
+            self._record_api_error("token_refresh", AuthError)
             raise ConfigEntryAuthFailed(AuthError) from AuthError
         except Exception as err:
             # Transient API errors (e.g. DeviceIDError, ReadTimeoutError) from
@@ -166,14 +199,9 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
             # counts unexpected exceptions and cancels the config entry after
             # enough consecutive failures, which makes all entities permanently
             # unavailable until the integration is manually reloaded.
-            # Raising UpdateFailed(retry_after=60) keeps entities temporarily
-            # unavailable and schedules an automatic retry after 60 seconds
-            # instead of waiting for the next full poll interval.
             # See: https://github.com/Hyundai-Kia-Connect/kia_uvo/issues/1538
-            raise UpdateFailed(
-                f"Token refresh failed, will retry in 60s: {err}",
-                retry_after=60,
-            ) from err
+            self._record_api_error("token_refresh", err)
+            raise UpdateFailed(f"Token refresh failed: {err}") from err
         current_hour = dt_util.now().hour
 
         if (
@@ -194,7 +222,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     self.vehicle_manager.check_and_force_update_vehicles,
                     self.force_refresh_interval,
                 )
-            except Exception:
+            except Exception as err:
+                self._record_api_error("force_update", err)
                 try:
                     _LOGGER.exception(
                         f"Force update failed, falling back to cached: {traceback.format_exc()}"
@@ -202,11 +231,12 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     await self.hass.async_add_executor_job(
                         self.vehicle_manager.update_all_vehicles_with_cached_state
                     )
-                except Exception as err:
-                    _LOGGER.exception(f"Cached update failed: {traceback.format_exc()}")
+                except Exception as cached_err:
+                    self._record_api_error("cached_update", cached_err)
+                    _LOGGER.exception("Cached update failed")
                     raise UpdateFailed(
-                        f"Error communicating with API: {err}", retry_after=60
-                    ) from err
+                        f"Error communicating with API: {cached_err}"
+                    ) from cached_err
 
         else:
             try:
@@ -214,35 +244,48 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     self.vehicle_manager.update_all_vehicles_with_cached_state
                 )
             except Exception as err:
+                self._record_api_error("cached_update", err)
                 _LOGGER.exception("Cached update failed")
                 raise UpdateFailed(
-                    f"Error communicating with API: {err}", retry_after=60
+                    f"Error communicating with API: {err}"
                 ) from err
 
         return self.data
 
     async def async_update_all(self) -> None:
         """Update vehicle data."""
-        await self.async_check_and_refresh_token()
-        await self.hass.async_add_executor_job(
-            self.vehicle_manager.update_all_vehicles_with_cached_state
-        )
+        try:
+            await self.async_check_and_refresh_token()
+            await self.hass.async_add_executor_job(
+                self.vehicle_manager.update_all_vehicles_with_cached_state
+            )
+        except Exception as err:
+            self._record_api_error("update_all", err)
+            raise
         self.async_set_updated_data(self.data)
 
     async def async_force_update_all(self) -> None:
         """Force refresh vehicle data and update it."""
-        await self.async_check_and_refresh_token()
-        await self.hass.async_add_executor_job(
-            self.vehicle_manager.force_refresh_all_vehicles_states
-        )
+        try:
+            await self.async_check_and_refresh_token()
+            await self.hass.async_add_executor_job(
+                self.vehicle_manager.force_refresh_all_vehicles_states
+            )
+        except Exception as err:
+            self._record_api_error("force_update_all", err)
+            raise
         self.async_set_updated_data(self.data)
 
     async def async_force_refresh_vehicle(self, vehicle_id: str) -> None:
         """Force refresh a single vehicle's state."""
-        await self.async_check_and_refresh_token()
-        await self.hass.async_add_executor_job(
-            self.vehicle_manager.force_refresh_vehicle_state, vehicle_id
-        )
+        try:
+            await self.async_check_and_refresh_token()
+            await self.hass.async_add_executor_job(
+                self.vehicle_manager.force_refresh_vehicle_state, vehicle_id
+            )
+        except Exception as err:
+            self._record_api_error("force_refresh_vehicle", err)
+            raise
         self.async_set_updated_data(self.data)
 
     async def async_check_and_refresh_token(self) -> None:
@@ -270,7 +313,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                 # cycle right after a command. A transient status-endpoint 500
                 # must not mark every coordinator entity unavailable.
                 await self.async_update_all()
-            except Exception:
+            except Exception as err:
+                self._record_api_error("post_action_refresh", err)
                 _LOGGER.warning(
                     "Post-action refresh failed; keeping previous vehicle state",
                     exc_info=True,
@@ -342,6 +386,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     f"Vehicle does not support this action: {err}"
                 ) from err
             except Exception as err:
+                self._record_api_error(error_label, err)
                 raise HomeAssistantError(f"Failed to {error_label}: {err}") from err
             try:
                 if force_refresh:
@@ -350,7 +395,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     )
                 else:
                     await self.async_await_action_and_refresh(vehicle_id, action_id)
-            except Exception:
+            except Exception as err:
+                self._record_api_error(f"{error_label}_confirmation", err)
                 _LOGGER.exception(
                     "Action '%s' was sent but confirmation polling failed",
                     error_label,

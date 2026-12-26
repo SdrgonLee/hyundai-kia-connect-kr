@@ -1306,6 +1306,42 @@ def test_remote_start_rejects_missing_start_yn_without_hvac_metadata():
     api._remote_control_post.assert_not_called()
 
 
+def test_korean_control_error_includes_redacted_api_response():
+    api = _api()
+    token = _token(access_token="Bearer secret-access-token")
+    response = _response(
+        {
+            "metaInfo": {
+                "retCode": "F",
+                "resCode": "E123",
+                "message": "control rejected",
+            }
+        },
+        status_code=500,
+    )
+    response.text = (
+        '{"metaInfo":{"retCode":"F","resCode":"E123",'
+        '"message":"control rejected"},"echo":"secret-access-token"}'
+    )
+
+    with (
+        patch(
+            "hyundai_kia_connect_api.HyundaiConnectApiKR.requests.post",
+            return_value=response,
+        ),
+        pytest.raises(ServiceTemporaryUnavailable) as exc_info,
+    ):
+        api._domestic_post(token, "engine_ccs2.do", {})
+
+    message = str(exc_info.value)
+    assert "engine_ccs2.do" in message
+    assert "HTTP 500" in message
+    assert "E123" in message
+    assert "control rejected" in message
+    assert "secret-access-token" not in message
+    assert "<redacted>" in message
+
+
 def test_remote_start_rejects_unsupported_passenger_ventilation():
     api = _api()
     vehicle = _vehicle()

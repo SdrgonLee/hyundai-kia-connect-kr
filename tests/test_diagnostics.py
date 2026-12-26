@@ -97,6 +97,22 @@ async def test_payload_shape() -> None:
 
 
 @pytest.mark.asyncio
+async def test_last_api_error_included_when_present() -> None:
+    coordinator = _make_coordinator()
+    coordinator.last_api_error = {
+        "time": "2026-12-26T10:00:00+00:00",
+        "context": "start climate",
+        "error_type": "ServiceTemporaryUnavailable",
+        "message": "HTTP 500 — {\"code\": 500}",
+    }
+    hass = _make_hass(coordinator)
+
+    payload = await async_get_config_entry_diagnostics(hass, _make_entry())
+
+    assert payload["last_api_error"] == coordinator.last_api_error
+
+
+@pytest.mark.asyncio
 async def test_vehicle_gps_redacted() -> None:
     vehicle = Vehicle()
     vehicle.id = "car1"

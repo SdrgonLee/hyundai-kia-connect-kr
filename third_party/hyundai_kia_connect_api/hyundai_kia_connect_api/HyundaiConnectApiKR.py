@@ -155,6 +155,51 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
         headers["X-Fingerprint"] = compute_x_fingerprint(headers, self.brand, body)
         return headers
 
+    @staticmethod
+    def _response_excerpt(
+        response: requests.Response,
+        *,
+        limit: int = 1200,
+        secrets: tuple[Any, ...] = (),
+    ) -> str:
+        """Return a compact, credential-redacted excerpt of an API response."""
+        try:
+            raw_text = response.text
+        except Exception:  # pragma: no cover - defensive against broken mocks
+            raw_text = ""
+        text = raw_text if isinstance(raw_text, str) else ""
+        for raw in secrets:
+            if not raw:
+                continue
+            value = str(raw).removeprefix("Bearer ").strip()
+            if len(value) >= 4:
+                text = text.replace(value, "<redacted>")
+        text = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer <redacted>", text)
+        text = " ".join(text.split())
+        if len(text) > limit:
+            return f"{text[:limit]}… (+{len(text) - limit} chars)"
+        return text or "<empty body>"
+
+    @staticmethod
+    def _token_secrets(token: Token | None, *extra: Any) -> tuple[Any, ...]:
+        """Collect token values that must not appear in API response excerpts."""
+        if token is None:
+            return extra
+        return (
+            getattr(token, "access_token", None),
+            getattr(token, "refresh_token", None),
+            getattr(token, "cci_access_token", None),
+            getattr(token, "exchangeable_token", None),
+            getattr(token, "exchangeable_refresh_token", None),
+            getattr(token, "non_ccs_token", None),
+            getattr(token, "non_ccs_refresh_token", None),
+            getattr(token, "id_token", None),
+            getattr(token, "pin", None),
+            getattr(token, "cc_id", None),
+            getattr(token, "user_id", None),
+            *extra,
+        )
+
     def _exchange_auth_code_for_cci_tokens(
         self, device_id: str, auth_code: str
     ) -> dict[str, Any]:
@@ -186,14 +231,16 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
             raise ServiceTemporaryUnavailable(
                 "CCI token exchange temporarily unavailable: network request failed"
             ) from exc
+        detail = self._response_excerpt(resp, secrets=(auth_code,))
         if resp.status_code >= 500:
             raise ServiceTemporaryUnavailable(
-                f"CCI token exchange temporarily unavailable: HTTP {resp.status_code}"
+                f"CCI token exchange temporarily unavailable: HTTP {resp.status_code} — "
+                f"{detail}"
             )
         if resp.status_code != 200:
             raise AuthenticationError(
                 f"CCI token exchange failed: HTTP {resp.status_code} — "
-                f"{resp.text[:200]}. This may indicate an API change."
+                f"{detail}. This may indicate an API change."
             )
         payload: dict[str, Any] = resp.json()
         return payload
@@ -246,20 +293,29 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
             raise ServiceTemporaryUnavailable(
                 "CCS token exchange temporarily unavailable: network request failed"
             ) from exc
+        detail = self._response_excerpt(
+            resp,
+            secrets=(
+                cci_access_token,
+                non_ccs_token,
+                exchangeable_token,
+            ),
+        )
         if resp.status_code >= 500:
             raise ServiceTemporaryUnavailable(
-                f"CCS token exchange temporarily unavailable: HTTP {resp.status_code}"
+                f"CCS token exchange temporarily unavailable: HTTP {resp.status_code} — "
+                f"{detail}"
             )
         if resp.status_code != 200:
             raise AuthenticationError(
                 f"CCS token exchange failed: HTTP {resp.status_code} — "
-                f"{resp.text[:200]}. This may indicate an API change."
+                f"{detail}. This may indicate an API change."
             )
         data = resp.json()
         ccs_token = data.get("accessToken") or data.get("ccsAccessToken") or ""
         if not ccs_token:
             raise AuthenticationError(
-                f"CCS token exchange returned no accessToken: {resp.text[:200]}"
+                f"CCS token exchange returned no accessToken: {detail}"
             )
         expires_in = data.get("expiresTime")
         if expires_in:
@@ -330,16 +386,26 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
             raise ServiceTemporaryUnavailable(
                 "CCI token refresh temporarily unavailable: network request failed"
             ) from exc
+        detail = self._response_excerpt(resp, secrets=self._token_secrets(token))
         if resp.status_code in (401, 403):
             raise AuthenticationError(
-                f"CCI token refresh failed: HTTP {resp.status_code} — {resp.text[:200]}"
+                f"CCI token refresh failed: HTTP {resp.status_code} — {detail}"
             )
-        if resp.status_code == 429 or resp.status_code >= 500:
+        if resp.status_code >= 500:
+            detail = self._response_excerpt(resp, secrets=self._token_secrets(token))
             raise ServiceTemporaryUnavailable(
-                f"CCI token refresh temporarily unavailable: HTTP {resp.status_code}"
+                f"CCI token refresh temporarily unavailable: HTTP {resp.status_code} — "
+                f"{detail}"
+            )
+        if resp.status_code == 429:
+            detail = self._response_excerpt(resp, secrets=self._token_secrets(token))
+            raise ServiceTemporaryUnavailable(
+                f"CCI token refresh temporarily unavailable: HTTP {resp.status_code} — "
+                f"{detail}"
             )
         if resp.status_code != 200:
-            raise APIError(f"CCI token refresh failed: HTTP {resp.status_code}")
+            detail = self._response_excerpt(resp, secrets=self._token_secrets(token))
+            raise APIError(f"CCI token refresh failed: HTTP {resp.status_code} — {detail}")
         data = resp.json()
         cci_access_token = data.get("accessToken", token.cci_access_token or "")
         cci_refresh_token = data.get("refreshToken", token.refresh_token or "")
@@ -495,6 +561,7 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
         if authorization is not None:
             headers["Authorization"] = authorization
         url = f"{self.CCSP_API_URL}/{endpoint.lstrip('/')}"
+        secrets = self._token_secrets(token)
         response, payload = self._post_json(
             url,
             headers,
@@ -502,17 +569,24 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
             timeout=(5, 60),
             context="Hyundai Korea API",
             authentication_error="Hyundai Korea token expired or invalid",
+            secrets=secrets,
         )
+        detail = self._response_excerpt(response, secrets=secrets)
         meta = payload.get("metaInfo", payload)
         ret_code = meta.get("retCode", meta.get("RetCode"))
         if ret_code == "F":
             code = meta.get("resCode") or meta.get("rspCode") or "unknown"
             message = meta.get("message", "request failed")
-            error = f"Hyundai Korea API error: {code} {message}"
+            error = (
+                f"Hyundai Korea API error ({endpoint}): {code} {message} — "
+                f"HTTP {response.status_code} response: {detail}"
+            )
             if response.status_code >= 500:
                 raise ServiceTemporaryUnavailable(error)
             raise APIError(error)
-        self._raise_for_http_status(response, "Hyundai Korea API")
+        self._raise_for_http_status(
+            response, f"Hyundai Korea API ({endpoint})", detail
+        )
         data = payload.get("data", payload.get("resMsg", payload))
         return data if isinstance(data, dict) else {}
 
@@ -525,6 +599,7 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
         timeout: tuple[int, int],
         context: str,
         authentication_error: str,
+        secrets: tuple[Any, ...] = (),
     ) -> tuple[requests.Response, dict[str, Any]]:
         """POST JSON and apply consistent transport and decoding handling."""
         try:
@@ -534,31 +609,43 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
                 f"{context} temporarily unavailable: network request failed"
             ) from exc
         if response.status_code == 401:
-            raise AuthenticationError(authentication_error)
+            detail = HyundaiConnectApiKR._response_excerpt(response, secrets=secrets)
+            raise AuthenticationError(f"{authentication_error}: {detail}")
         try:
             payload: dict[str, Any] = response.json()
         except ValueError as exc:
+            detail = HyundaiConnectApiKR._response_excerpt(response, secrets=secrets)
             if response.status_code >= 500:
                 raise ServiceTemporaryUnavailable(
                     f"{context} temporarily unavailable: HTTP "
-                    f"{response.status_code} with no JSON"
+                    f"{response.status_code} with no JSON — {detail}"
                 ) from exc
             raise APIError(
-                f"{context} returned HTTP {response.status_code} with no JSON"
+                f"{context} returned HTTP {response.status_code} with no JSON — "
+                f"{detail}"
             ) from exc
         if not isinstance(payload, dict):
-            raise APIError(f"{context} returned a non-object JSON response")
+            detail = HyundaiConnectApiKR._response_excerpt(response, secrets=secrets)
+            raise APIError(
+                f"{context} returned a non-object JSON response — {detail}"
+            )
         return response, payload
 
     @staticmethod
-    def _raise_for_http_status(response: requests.Response, context: str) -> None:
+    def _raise_for_http_status(
+        response: requests.Response, context: str, detail: str | None = None
+    ) -> None:
         """Map an unsuccessful JSON response to the public API exceptions."""
+        suffix = f" — response: {detail}" if detail else ""
         if response.status_code >= 500:
             raise ServiceTemporaryUnavailable(
                 f"{context} temporarily unavailable: HTTP {response.status_code}"
+                f"{suffix}"
             )
         if response.status_code >= 400:
-            raise APIError(f"{context} failed: HTTP {response.status_code}")
+            raise APIError(
+                f"{context} failed: HTTP {response.status_code}{suffix}"
+            )
 
     def _vehicle_request_body(self, token: Token, vehicle: Vehicle) -> dict[str, Any]:
         """Build the identity fields shared by Korea vehicle requests."""
@@ -806,28 +893,36 @@ class HyundaiConnectApiKR(HyundaiCciApiEU):
                 "Hyundai Korea PIN authorization temporarily unavailable: "
                 "network request failed"
             ) from exc
+        detail = self._response_excerpt(
+            response, secrets=self._token_secrets(token)
+        )
         if response.status_code == 401:
-            raise AuthenticationError("Hyundai Korea PIN authorization failed")
+            raise AuthenticationError(
+                f"Hyundai Korea PIN authorization failed: HTTP 401 — {detail}"
+            )
         if response.status_code >= 500:
             raise ServiceTemporaryUnavailable(
                 "Hyundai Korea PIN authorization temporarily unavailable: "
-                f"HTTP {response.status_code}"
+                f"HTTP {response.status_code} — {detail}"
             )
         if response.status_code >= 400:
             raise APIError(
                 "Hyundai Korea PIN authorization failed: "
-                f"HTTP {response.status_code}"
+                f"HTTP {response.status_code} — {detail}"
             )
         try:
             data: dict[str, Any] = response.json()
         except ValueError as exc:
             raise APIError(
-                "Hyundai Korea PIN authorization returned a non-JSON body"
+                "Hyundai Korea PIN authorization returned a non-JSON body — "
+                f"{detail}"
             ) from exc
         control_info = data.get("controlTokenInfo", {})
         control_token = control_info.get("controlToken")
         if not control_token:
-            raise AuthenticationError("Hyundai Korea PIN was rejected")
+            raise AuthenticationError(
+                f"Hyundai Korea PIN was rejected: {detail}"
+            )
         token.control_token = str(control_token)
         token.control_token_expiry = now + 240
         return token.control_token

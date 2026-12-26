@@ -9,7 +9,7 @@
   "issue_tracker": "https://github.com/SdrgonLee/hyundai-kia-connect-kr/issues",
   "loggers": ["kia_uvo", "hyundai_kia_connect_api"],
   "requirements": [
-    "hyundai_kia_connect_api @ https://github.com/SdrgonLee/hyundai_kia_connect_api/archive/45fa3f4e56e57b2c073f4a4620ecee32d9011cd9.tar.gz"
+    "hyundai_kia_connect_api @ https://github.com/SdrgonLee/hyundai_kia_connect_api/archive/7c8eb29568343aad9d86fb9978432f1c17ebe598.tar.gz"
   ],
-  "version": "3.12.0-korea.4"
+  "version": "3.12.0-korea.5"
 }

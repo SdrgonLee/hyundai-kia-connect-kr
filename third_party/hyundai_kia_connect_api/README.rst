@@ -31,6 +31,11 @@ newer Korean vehicles omit ``startYn`` from ``infolist_v2.do`` even though
 the official app allows remote start. An explicit ``startYn = N`` still
 blocks remote start.
 
+API error messages now include a truncated, credential-redacted excerpt of the
+server's response body and the failing Korea API endpoint to make vendor
+errors diagnosable. Known token/PIN/account identifier values are replaced
+before the excerpt is exposed.
+
 API Usage
 =========
 

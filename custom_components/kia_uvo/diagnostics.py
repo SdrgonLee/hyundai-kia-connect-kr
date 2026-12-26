@@ -129,6 +129,9 @@ async def async_get_config_entry_diagnostics(
         "auth": _token_meta(vm.token),
         "vehicle_count": len(vm.vehicles),
     }
+    last_api_error = getattr(coordinator, "last_api_error", None)
+    if isinstance(last_api_error, dict):
+        payload["last_api_error"] = last_api_error
     # Redact only the uncontrolled Vehicle data (raw asdict: GPS, VIN, geocode
     # address, region-specific field names). Whole-payload redaction collides
     # on constructed key names like the "email" in `use_email_with_geocode_api`.
