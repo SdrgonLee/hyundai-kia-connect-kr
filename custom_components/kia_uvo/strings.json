@@ -276,6 +276,9 @@
       },
       "drive_mode": {
         "name": "Drive Mode"
+      },
+      "remote_start_result": {
+        "name": "Remote start result"
       }
     },
     "binary_sensor": {

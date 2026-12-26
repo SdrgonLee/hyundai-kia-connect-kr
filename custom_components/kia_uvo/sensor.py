@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
-from typing import Final
+from typing import Any, Final
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -572,6 +572,11 @@ async def async_setup_entry(
         entities.append(
             VehicleEntity(coordinator, coordinator.vehicle_manager.vehicles[vehicle_id])
         )
+        entities.append(
+            RemoteStartResultSensor(
+                coordinator, coordinator.vehicle_manager.vehicles[vehicle_id]
+            )
+        )
     async_add_entities(entities)
     return True
 
@@ -632,6 +637,35 @@ class HyundaiKiaConnectSensor(SensorEntity, HyundaiKiaConnectEntity):
             return {"address": self.vehicle._geocode_address}
         elif self.entity_description.key == "dtc_count":
             return {"DTC Text": self.vehicle.dtc_descriptions}
+
+
+class RemoteStartResultSensor(SensorEntity, HyundaiKiaConnectEntity):
+    """Latest remote start request status for a vehicle."""
+
+    _attr_translation_key = "remote_start_result"
+    _attr_icon = "mdi:engine"
+
+    def __init__(self, coordinator, vehicle: Vehicle):
+        """Initialize the remote start result sensor."""
+        super().__init__(coordinator, vehicle)
+        self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_remote_start_result"
+
+    @property
+    def native_value(self) -> str:
+        """Return the user-visible remote start state."""
+        return self.coordinator.remote_start_result(self.vehicle.id)["state"]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the latest remote start result details."""
+        result = self.coordinator.remote_start_result(self.vehicle.id)
+        return {
+            "action": result["action"],
+            "success": result["success"],
+            "error": result["error"],
+            "detail": result["detail"],
+            "occurred_at": result["occurred_at"],
+        }
 
 
 class VehicleEntity(SensorEntity, HyundaiKiaConnectEntity):

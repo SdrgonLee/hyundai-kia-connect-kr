@@ -11,5 +11,5 @@
   "requirements": [
     "hyundai_kia_connect_api @ https://github.com/SdrgonLee/hyundai_kia_connect_api/archive/7c8eb29568343aad9d86fb9978432f1c17ebe598.tar.gz"
   ],
-  "version": "3.12.0-korea.5"
+  "version": "3.12.0-korea.6"
 }

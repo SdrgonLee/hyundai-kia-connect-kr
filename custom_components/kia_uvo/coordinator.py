@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-import traceback
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, cast
@@ -53,6 +52,7 @@ from .const import (
     DEFAULT_USE_EMAIL_WITH_GEOCODE_API,
     DOMAIN,
     OffPeakChargingMode,
+    RemoteStartStatus,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -82,6 +82,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         self.platforms: set[str] = set()
         self._action_lock = asyncio.Lock()
         self.last_api_error: dict[str, Any] | None = None
+        self._has_successful_update = False
+        self._remote_start_results: dict[str, dict[str, Any]] = {}
 
         pin = config_entry.data.get(CONF_PIN)
         token_data = config_entry.data.get(CONF_TOKEN)
@@ -144,8 +146,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
             self.no_force_refresh_hour_finish,
         )
 
-    def _record_api_error(self, context: str, err: Exception) -> None:
-        """Store a redacted error/response excerpt for diagnostics."""
+    def _redacted_error_text(self, err: Exception) -> str:
+        """Return a compact error message with known credentials removed."""
         message = " ".join(str(err).split())
         token = getattr(self.vehicle_manager, "token", None)
         if token is not None:
@@ -168,12 +170,51 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                 value = str(raw).removeprefix("Bearer ").strip()
                 if len(value) >= 4:
                     message = message.replace(value, "<redacted>")
+        return message[:2500]
+
+    def _record_api_error(self, context: str, err: Exception) -> None:
+        """Store a redacted error/response excerpt for diagnostics."""
         self.last_api_error = {
             "time": dt_util.utcnow().isoformat(),
             "context": context,
             "error_type": type(err).__name__,
-            "message": message[:2500],
+            "message": self._redacted_error_text(err),
         }
+
+    def remote_start_result(self, vehicle_id: str) -> dict[str, Any]:
+        """Return the latest remote start status/attributes for one vehicle."""
+        result = self._remote_start_results.get(vehicle_id)
+        if result is None:
+            return {
+                "state": RemoteStartStatus.IDLE.value,
+                "action": None,
+                "success": None,
+                "error": None,
+                "detail": None,
+                "occurred_at": None,
+            }
+        return dict(result)
+
+    def _set_remote_start_result(
+        self,
+        vehicle_id: str,
+        status: RemoteStartStatus,
+        *,
+        action: str = "start_climate",
+        success: bool | None = None,
+        error: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Store a remote start transition and notify the result sensor."""
+        self._remote_start_results[vehicle_id] = {
+            "state": status.value,
+            "action": action,
+            "success": success,
+            "error": error,
+            "detail": detail,
+            "occurred_at": dt_util.utcnow().isoformat(),
+        }
+        self.async_update_listeners()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Update data via library. Called by update_coordinator periodically.
@@ -193,14 +234,18 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
             self._record_api_error("token_refresh", AuthError)
             raise ConfigEntryAuthFailed(AuthError) from AuthError
         except Exception as err:
-            # Transient API errors (e.g. DeviceIDError, ReadTimeoutError) from
-            # Kia's EU backend must be surfaced as UpdateFailed rather than
-            # propagating as unexpected exceptions.  HA's update coordinator
-            # counts unexpected exceptions and cancels the config entry after
-            # enough consecutive failures, which makes all entities permanently
-            # unavailable until the integration is manually reloaded.
-            # See: https://github.com/Hyundai-Kia-Connect/kia_uvo/issues/1538
+            # Transient token-refresh failures (HTTP 5xx, timeouts) must not
+            # make the last successfully fetched vehicle state unavailable.
+            # The next regular poll will try again; no extra retry timer is
+            # scheduled here.
             self._record_api_error("token_refresh", err)
+            if self._has_successful_update:
+                _LOGGER.warning(
+                    "%s - Token refresh failed; keeping previous vehicle state: %s",
+                    DOMAIN,
+                    err,
+                )
+                return self.data
             raise UpdateFailed(f"Token refresh failed: {err}") from err
         current_hour = dt_util.now().hour
 
@@ -225,15 +270,23 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
             except Exception as err:
                 self._record_api_error("force_update", err)
                 try:
-                    _LOGGER.exception(
-                        f"Force update failed, falling back to cached: {traceback.format_exc()}"
+                    _LOGGER.warning(
+                        "%s - Force update failed, falling back to cached state: %s",
+                        DOMAIN,
+                        err,
                     )
                     await self.hass.async_add_executor_job(
                         self.vehicle_manager.update_all_vehicles_with_cached_state
                     )
                 except Exception as cached_err:
                     self._record_api_error("cached_update", cached_err)
-                    _LOGGER.exception("Cached update failed")
+                    if self._has_successful_update:
+                        _LOGGER.warning(
+                            "%s - Cached update failed; keeping previous vehicle state: %s",
+                            DOMAIN,
+                            cached_err,
+                        )
+                        return self.data
                     raise UpdateFailed(
                         f"Error communicating with API: {cached_err}"
                     ) from cached_err
@@ -245,11 +298,16 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                 )
             except Exception as err:
                 self._record_api_error("cached_update", err)
-                _LOGGER.exception("Cached update failed")
-                raise UpdateFailed(
-                    f"Error communicating with API: {err}"
-                ) from err
+                if self._has_successful_update:
+                    _LOGGER.warning(
+                        "%s - Cached update failed; keeping previous vehicle state: %s",
+                        DOMAIN,
+                        err,
+                    )
+                    return self.data
+                raise UpdateFailed(f"Error communicating with API: {err}") from err
 
+        self._has_successful_update = True
         return self.data
 
     async def async_update_all(self) -> None:
@@ -262,6 +320,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         except Exception as err:
             self._record_api_error("update_all", err)
             raise
+        self._has_successful_update = True
         self.async_set_updated_data(self.data)
 
     async def async_force_update_all(self) -> None:
@@ -274,6 +333,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         except Exception as err:
             self._record_api_error("force_update_all", err)
             raise
+        self._has_successful_update = True
         self.async_set_updated_data(self.data)
 
     async def async_force_refresh_vehicle(self, vehicle_id: str) -> None:
@@ -286,6 +346,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         except Exception as err:
             self._record_api_error("force_refresh_vehicle", err)
             raise
+        self._has_successful_update = True
         self.async_set_updated_data(self.data)
 
     async def async_check_and_refresh_token(self) -> None:
@@ -360,13 +421,17 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         error_label: str,
         *,
         force_refresh: bool = False,
-    ) -> None:
+    ) -> Exception | None:
         """Send a vehicle action, wait for completion, and refresh data.
 
         Serializes actions with a lock to prevent DuplicateRequestError
         from the Hyundai API when commands overlap. If another action is
         already in progress, raises HomeAssistantError immediately so
         the user gets a clear message instead of a mysterious long wait.
+
+        Returns the confirmation-polling exception, if any. A sent command
+        whose confirmation failed is not re-raised so callers keep the
+        existing service behavior, while result sensors can still report it.
         """
         if self._action_lock.locked():
             _LOGGER.warning(
@@ -401,6 +466,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     "Action '%s' was sent but confirmation polling failed",
                     error_label,
                 )
+                return err
+            return None
 
     async def async_lock_vehicle(self, vehicle_id: str) -> None:
         await self._async_send_action(
@@ -437,10 +504,47 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
     async def async_start_climate(
         self, vehicle_id: str, climate_options: ClimateRequestOptions
     ) -> None:
-        await self._async_send_action(
+        """Start climate/engine and record the result for the status sensor."""
+        self._set_remote_start_result(
             vehicle_id,
-            lambda: self.vehicle_manager.start_climate(vehicle_id, climate_options),
-            "start climate",
+            RemoteStartStatus.REQUESTING,
+            action="start_climate",
+            detail="원격시동 요청을 전송하는 중입니다.",
+        )
+        try:
+            confirmation_error = await self._async_send_action(
+                vehicle_id,
+                lambda: self.vehicle_manager.start_climate(vehicle_id, climate_options),
+                "start climate",
+            )
+        except Exception as err:
+            self._set_remote_start_result(
+                vehicle_id,
+                RemoteStartStatus.FAILED,
+                action="start_climate",
+                success=False,
+                error=self._redacted_error_text(err),
+                detail="원격시동 요청 전송에 실패했습니다.",
+            )
+            raise
+
+        if confirmation_error is not None:
+            self._set_remote_start_result(
+                vehicle_id,
+                RemoteStartStatus.FAILED,
+                action="start_climate",
+                success=False,
+                error=self._redacted_error_text(confirmation_error),
+                detail="명령은 전송되었지만 차량 결과 확인에 실패했습니다.",
+            )
+            return
+
+        self._set_remote_start_result(
+            vehicle_id,
+            RemoteStartStatus.SUCCESS,
+            action="start_climate",
+            success=True,
+            detail="원격시동 요청이 완료되었습니다.",
         )
 
     async def async_stop_climate(self, vehicle_id: str) -> None:

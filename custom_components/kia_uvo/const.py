@@ -62,3 +62,12 @@ class OffPeakChargingMode(StrEnum):
     OFF = "off"
     TIME = "time"
     TARGET = "target"
+
+
+class RemoteStartStatus(StrEnum):
+    """User-visible state of the latest remote start request."""
+
+    IDLE = "대기"
+    REQUESTING = "요청 중"
+    SUCCESS = "성공"
+    FAILED = "실패"

@@ -26,8 +26,14 @@
 >   vehicles when capability discovery succeeded and GEN2 + remote HVAC metadata
 >   are present; an explicit `startYn=N` still blocks remote start.
 > - Post-action state refresh uses cached state and keeps entities available if
->   the status endpoint returns a transient HTTP 500. Failed polls are not retried
->   ahead of the normal schedule.
+>   the status endpoint returns a transient HTTP 500. Failed periodic polls keep
+>   the last successful vehicle state and availability until the next regular
+>   poll succeeds; no immediate retry timer is added. Initial setup failures and
+>   authentication failures still follow normal Home Assistant error handling.
+>   A native `remote_start_result` sensor reports `kia_uvo.start_climate` status
+>   (`대기` / `요청 중` / `성공` / `실패`) with `action`, `success`, `error`,
+>   `detail`, and `occurred_at` attributes; API failures include the actual HTTP
+>   error message in `error`.
 > - API errors include the failing endpoint, HTTP status, and a truncated response
 >   body with known tokens, PIN, and account/vehicle identifiers redacted. The
 >   latest error is also saved in diagnostics as `last_api_error`.
@@ -118,6 +124,7 @@ Home Assistant stores the renewable token set in the config entry. It does not s
 - Front/Rear Seat Status and Heater
 - Last Service Distance, Next Service Distance
 - Engine Type, DTC Count
+- Remote Start Result (`remote_start_result`; latest `kia_uvo.start_climate` state and error details)
 - EV Charging Power, EV Charging Current
 - Geocoded Location (optional, disabled by default)
 - Location Last Updated
