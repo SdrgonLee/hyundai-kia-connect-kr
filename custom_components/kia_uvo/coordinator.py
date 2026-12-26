@@ -202,16 +202,22 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     await self.hass.async_add_executor_job(
                         self.vehicle_manager.update_all_vehicles_with_cached_state
                     )
-                except Exception:
+                except Exception as err:
                     _LOGGER.exception(f"Cached update failed: {traceback.format_exc()}")
                     raise UpdateFailed(
-                        f"Error communicating with API: {traceback.format_exc()}"
-                    )
+                        f"Error communicating with API: {err}", retry_after=60
+                    ) from err
 
         else:
-            await self.hass.async_add_executor_job(
-                self.vehicle_manager.update_all_vehicles_with_cached_state
-            )
+            try:
+                await self.hass.async_add_executor_job(
+                    self.vehicle_manager.update_all_vehicles_with_cached_state
+                )
+            except Exception as err:
+                _LOGGER.exception("Cached update failed")
+                raise UpdateFailed(
+                    f"Error communicating with API: {err}", retry_after=60
+                ) from err
 
         return self.data
 
@@ -259,7 +265,17 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                 60,
             )
         finally:
-            await self.async_refresh()
+            try:
+                # Refresh cached state without triggering a full force-refresh
+                # cycle right after a command. A transient status-endpoint 500
+                # must not mark every coordinator entity unavailable.
+                await self.async_update_all()
+            except Exception:
+                _LOGGER.warning(
+                    "Post-action refresh failed; keeping previous vehicle state",
+                    exc_info=True,
+                )
+                self.async_set_updated_data(self.data)
 
     async def async_await_action_and_force_refresh(
         self, vehicle_id: str, action_id: str

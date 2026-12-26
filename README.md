@@ -25,6 +25,9 @@
 > - Tolerate `infolist_v2.do` responses that omit `startYn` on newer Korean
 >   vehicles when capability discovery succeeded and GEN2 + remote HVAC metadata
 >   are present; an explicit `startYn=N` still blocks remote start.
+> - Post-action state refresh now uses cached state and keeps entities available if
+>   the status endpoint returns a transient HTTP 500; failed periodic polls retry
+>   after 60 seconds instead of waiting for the next 30-minute interval.
 > - Migrated climate entity properties to HA native temperature properties
 >   (`native_temperature_unit`, `native_current_temperature`,
 >   `native_target_temperature`) for HA 2026.12+; no deprecation warnings observed.
